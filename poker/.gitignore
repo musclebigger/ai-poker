@@ -1,0 +1,5 @@
+.cache/
+.runtime-data/
+data/
+.env
+ai-poker.exe

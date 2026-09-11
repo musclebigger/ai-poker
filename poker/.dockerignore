@@ -1,0 +1,6 @@
+.cache
+.runtime-data
+data
+.env
+*.exe
+**/*_test.go

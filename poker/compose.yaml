@@ -1,0 +1,22 @@
+services:
+  ai-poker:
+    build: .
+    container_name: ai-poker
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      POKER_ADDR: ":8080"
+      POKER_DATA_DIR: /data
+      POKER_TEAM_POOL: "${POKER_TEAM_POOL:?set POKER_TEAM_POOL}"
+      POKER_TEAM_MEMBERS: "${POKER_TEAM_MEMBERS:-alice,bob,carol,david}"
+      POKER_ADMIN_SECRET: "${POKER_ADMIN_SECRET:?set POKER_ADMIN_SECRET}"
+      POKER_AUTH_MODE: "${POKER_AUTH_MODE:-passcode}"
+      POKER_SESSION_SECRET: "${POKER_SESSION_SECRET:?set POKER_SESSION_SECRET}"
+      ONE_API_BASE_URL: "${ONE_API_BASE_URL:-http://host.docker.internal:3000}"
+      ONE_API_ADMIN_TOKEN: "${ONE_API_ADMIN_TOKEN:?set ONE_API_ADMIN_TOKEN}"
+      TZ: "${TZ:-Asia/Tokyo}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
