@@ -1,0 +1,96 @@
+Bundled license information:
+
+@awesome.me/webawesome/dist/chunks/chunk.R7QX4M6R.js:
+@awesome.me/webawesome/dist/chunks/chunk.VC3BPUZJ.js:
+@awesome.me/webawesome/dist/chunks/chunk.7VGCIHDG.js:
+@awesome.me/webawesome/dist/chunks/chunk.AOKMSJXD.js:
+@awesome.me/webawesome/dist/chunks/chunk.KBXNFZQL.js:
+@awesome.me/webawesome/dist/chunks/chunk.RPQJAXXR.js:
+@awesome.me/webawesome/dist/chunks/chunk.RWNXKUCF.js:
+@awesome.me/webawesome/dist/chunks/chunk.G5ZZIGWB.js:
+@awesome.me/webawesome/dist/chunks/chunk.S35PLDPD.js:
+@awesome.me/webawesome/dist/chunks/chunk.XNTP7DEQ.js:
+@awesome.me/webawesome/dist/chunks/chunk.PZAN6FPN.js:
+@awesome.me/webawesome/dist/chunks/chunk.35XIIBFX.js:
+@awesome.me/webawesome/dist/chunks/chunk.CZIZ2N7K.js:
+@awesome.me/webawesome/dist/chunks/chunk.R2GT5Y4P.js:
+@awesome.me/webawesome/dist/chunks/chunk.W7A2VLCT.js:
+@awesome.me/webawesome/dist/chunks/chunk.AT4ZOBT7.js:
+@awesome.me/webawesome/dist/chunks/chunk.YDQCS2HK.js:
+@awesome.me/webawesome/dist/chunks/chunk.WDIIGUNP.js:
+@awesome.me/webawesome/dist/chunks/chunk.O74G5RVH.js:
+@awesome.me/webawesome/dist/chunks/chunk.PM4OOGCP.js:
+@awesome.me/webawesome/dist/chunks/chunk.HGBRCPUS.js:
+@awesome.me/webawesome/dist/chunks/chunk.JE7SQLHI.js:
+@awesome.me/webawesome/dist/chunks/chunk.NRKYOGEO.js:
+@awesome.me/webawesome/dist/chunks/chunk.L5A4HNJK.js:
+@awesome.me/webawesome/dist/chunks/chunk.BC3PCNTX.js:
+@awesome.me/webawesome/dist/chunks/chunk.N556ZCKP.js:
+@awesome.me/webawesome/dist/components/button/button.js:
+@awesome.me/webawesome/dist/chunks/chunk.JTOY5KP3.js:
+@awesome.me/webawesome/dist/chunks/chunk.MHRYUHI3.js:
+@awesome.me/webawesome/dist/chunks/chunk.3ZKPD2O5.js:
+@awesome.me/webawesome/dist/chunks/chunk.JPBXG7RE.js:
+@awesome.me/webawesome/dist/chunks/chunk.UQFXQRWM.js:
+@awesome.me/webawesome/dist/components/input/input.js:
+@awesome.me/webawesome/dist/chunks/chunk.ATI2KDM5.js:
+@awesome.me/webawesome/dist/chunks/chunk.YKC4SGGJ.js:
+@awesome.me/webawesome/dist/components/card/card.js:
+  /*! Copyright 2026 Fonticons, Inc. - https://webawesome.com/license */
+
+@lit/reactive-element/css-tag.js:
+  /**
+   * @license
+   * Copyright 2019 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   */
+
+@lit/reactive-element/reactive-element.js:
+lit-html/lit-html.js:
+lit-element/lit-element.js:
+@lit/reactive-element/decorators/custom-element.js:
+@lit/reactive-element/decorators/property.js:
+@lit/reactive-element/decorators/state.js:
+@lit/reactive-element/decorators/event-options.js:
+@lit/reactive-element/decorators/base.js:
+@lit/reactive-element/decorators/query.js:
+@lit/reactive-element/decorators/query-all.js:
+@lit/reactive-element/decorators/query-async.js:
+@lit/reactive-element/decorators/query-assigned-nodes.js:
+lit-html/directive.js:
+  /**
+   * @license
+   * Copyright 2017 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   */
+
+lit-html/is-server.js:
+  /**
+   * @license
+   * Copyright 2022 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   */
+
+@lit/reactive-element/decorators/query-assigned-elements.js:
+  /**
+   * @license
+   * Copyright 2021 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   */
+
+lit-html/directives/class-map.js:
+lit-html/directives/if-defined.js:
+  /**
+   * @license
+   * Copyright 2018 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   */
+
+lit-html/static.js:
+lit-html/directive-helpers.js:
+lit-html/directives/live.js:
+  /**
+   * @license
+   * Copyright 2020 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   */

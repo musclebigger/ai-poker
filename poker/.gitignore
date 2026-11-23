@@ -3,3 +3,4 @@
 data/
 .env
 ai-poker.exe
+.workbuddy/*

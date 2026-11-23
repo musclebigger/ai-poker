@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN" class="wa-dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18181c">
+  <title>AI Poker · 德州扑克</title>
+  <link rel="stylesheet" href="/vendor/player-ui.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/play.css">
+</head>
+<body>
+  <div id="app" aria-live="polite"></div>
+  <div id="toast" role="status" aria-live="assertive"></div>
+  <dialog id="hand-guide" class="hand-guide" aria-labelledby="hand-guide-title">
+    <header class="hand-guide-header">
+      <h2 id="hand-guide-title">德州牌型大小</h2>
+      <form method="dialog"><button type="submit" class="btn subtle" autofocus>关闭</button></form>
+    </header>
+    <p>从两张手牌和五张公共牌中选最强的五张，可以只用公共牌。以下从大到小排列。花色没有大小，五张牌完全一样大时平分对应底池。</p>
+    <ol class="hand-ranks">
+      <li><strong>同花顺</strong><span class="hand-example"><img src="/cards/spades_9.svg" alt="9♠" width="36" height="50"><img src="/cards/spades_8.svg" alt="8♠" width="36" height="50"><img src="/cards/spades_7.svg" alt="7♠" width="36" height="50"><img src="/cards/spades_6.svg" alt="6♠" width="36" height="50"><img src="/cards/spades_5.svg" alt="5♠" width="36" height="50"></span><p>同花色的五张连续牌。比最大一张；同花色的 A-K-Q-J-10（皇家同花顺）最大。</p></li>
+      <li><strong>四条</strong><span class="hand-example"><img src="/cards/spades_queen.svg" alt="Q♠" width="36" height="50"><img src="/cards/hearts_queen.svg" alt="Q♥" width="36" height="50"><img src="/cards/diamonds_queen.svg" alt="Q♦" width="36" height="50"><img src="/cards/clubs_queen.svg" alt="Q♣" width="36" height="50"><img src="/cards/spades_7.svg" alt="7♠" width="36" height="50"></span><p>先比四张相同牌的点数，再比剩下的一张。</p></li>
+      <li><strong>葫芦</strong><span class="hand-example"><img src="/cards/spades_jack.svg" alt="J♠" width="36" height="50"><img src="/cards/hearts_jack.svg" alt="J♥" width="36" height="50"><img src="/cards/diamonds_jack.svg" alt="J♦" width="36" height="50"><img src="/cards/clubs_8.svg" alt="8♣" width="36" height="50"><img src="/cards/hearts_8.svg" alt="8♥" width="36" height="50"></span><p>先比三条的点数，再比对子。</p></li>
+      <li><strong>同花</strong><span class="hand-example"><img src="/cards/diamonds_ace.svg" alt="A♦" width="36" height="50"><img src="/cards/diamonds_jack.svg" alt="J♦" width="36" height="50"><img src="/cards/diamonds_8.svg" alt="8♦" width="36" height="50"><img src="/cards/diamonds_5.svg" alt="5♦" width="36" height="50"><img src="/cards/diamonds_2.svg" alt="2♦" width="36" height="50"></span><p>同花色的五张牌，从最大到最小逐张比较。</p></li>
+      <li><strong>顺子</strong><span class="hand-example"><img src="/cards/clubs_9.svg" alt="9♣" width="36" height="50"><img src="/cards/diamonds_8.svg" alt="8♦" width="36" height="50"><img src="/cards/spades_7.svg" alt="7♠" width="36" height="50"><img src="/cards/hearts_6.svg" alt="6♥" width="36" height="50"><img src="/cards/clubs_5.svg" alt="5♣" width="36" height="50"></span><p>五张连续牌，比最大一张。A-2-3-4-5 是最小顺子。</p></li>
+      <li><strong>三条</strong><span class="hand-example"><img src="/cards/spades_7.svg" alt="7♠" width="36" height="50"><img src="/cards/hearts_7.svg" alt="7♥" width="36" height="50"><img src="/cards/diamonds_7.svg" alt="7♦" width="36" height="50"><img src="/cards/clubs_ace.svg" alt="A♣" width="36" height="50"><img src="/cards/spades_3.svg" alt="3♠" width="36" height="50"></span><p>先比三条的点数，再从大到小比两张边牌。</p></li>
+      <li><strong>两对</strong><span class="hand-example"><img src="/cards/spades_king.svg" alt="K♠" width="36" height="50"><img src="/cards/hearts_king.svg" alt="K♥" width="36" height="50"><img src="/cards/diamonds_4.svg" alt="4♦" width="36" height="50"><img src="/cards/clubs_4.svg" alt="4♣" width="36" height="50"><img src="/cards/spades_9.svg" alt="9♠" width="36" height="50"></span><p>先比大对子，再比小对子，最后比剩下的一张。</p></li>
+      <li><strong>一对</strong><span class="hand-example"><img src="/cards/spades_ace.svg" alt="A♠" width="36" height="50"><img src="/cards/hearts_ace.svg" alt="A♥" width="36" height="50"><img src="/cards/diamonds_9.svg" alt="9♦" width="36" height="50"><img src="/cards/clubs_6.svg" alt="6♣" width="36" height="50"><img src="/cards/spades_2.svg" alt="2♠" width="36" height="50"></span><p>先比对子，再从大到小逐张比三张边牌。</p></li>
+      <li><strong>高牌</strong><span class="hand-example"><img src="/cards/clubs_ace.svg" alt="A♣" width="36" height="50"><img src="/cards/diamonds_jack.svg" alt="J♦" width="36" height="50"><img src="/cards/spades_8.svg" alt="8♠" width="36" height="50"><img src="/cards/hearts_5.svg" alt="5♥" width="36" height="50"><img src="/cards/clubs_3.svg" alt="3♣" width="36" height="50"></span><p>从最大到最小逐张比较。</p></li>
+    </ol>
+  </dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

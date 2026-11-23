@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,57 +19,73 @@ import (
 	"time"
 
 	"ai-poker/poker/internal/app"
-	"ai-poker/poker/internal/oneapi"
+	"ai-poker/poker/web"
 )
-
-//go:embed web/*
-var webFiles embed.FS
 
 type Server struct {
 	store       *app.Store
-	oneAPI      *oneapi.Client
 	adminSecret string
-	authMode    string
 	sessionKey  []byte
 	hub         *hub
 	log         *slog.Logger
+	webDir      string
 }
 
 type Config struct {
 	AdminSecret   string
-	AuthMode      string
 	SessionSecret string
+	// WebDir serves the front end from disk instead of the embedded copy, so
+	// editing HTML/CSS/JS needs nothing more than a browser refresh. Empty
+	// means the assets baked into the binary are used.
+	WebDir string
 }
 
-func New(store *app.Store, oneAPI *oneapi.Client, config Config, logger *slog.Logger) http.Handler {
+func New(store *app.Store, config Config, logger *slog.Logger) http.Handler {
 	s := &Server{
-		store: store, oneAPI: oneAPI, adminSecret: config.AdminSecret,
-		authMode: config.AuthMode, sessionKey: []byte(config.SessionSecret), hub: newHub(), log: logger,
+		store: store, adminSecret: config.AdminSecret,
+		sessionKey: []byte(config.SessionSecret), hub: newHub(), log: logger,
+		webDir: strings.TrimSpace(config.WebDir),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /api/auth/config", s.authConfig)
 	mux.HandleFunc("POST /api/auth/login", s.login)
+	mux.HandleFunc("POST /api/auth/register", s.register)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/bootstrap", s.bootstrap)
 	mux.HandleFunc("POST /api/admin/login", s.adminLogin)
 	mux.HandleFunc("POST /api/admin/logout", s.adminLogout)
 	mux.HandleFunc("GET /api/admin/state", s.adminState)
 	mux.HandleFunc("POST /api/admin/members", s.adminAddMember)
+	mux.HandleFunc("DELETE /api/admin/members/{id}", s.adminRemoveMember)
 	mux.HandleFunc("POST /api/admin/tables", s.adminCreateTable)
+	mux.HandleFunc("DELETE /api/admin/tables/{id}", s.adminRemoveTable)
 	mux.HandleFunc("POST /api/admin/passcode", s.adminSetPasscode)
 	mux.HandleFunc("POST /api/admin/allocate", s.adminAllocate)
-	mux.HandleFunc("POST /api/admin/bind-one-api", s.adminBindOneAPI)
-	mux.HandleFunc("POST /api/admin/redemptions/{id}/resolve", s.adminResolveRedemption)
 	mux.HandleFunc("POST /api/tables/{id}/join", s.join)
 	mux.HandleFunc("POST /api/tables/{id}/leave", s.leave)
-	mux.HandleFunc("POST /api/tables/{id}/start", s.start)
+	mux.HandleFunc("POST /api/tables/{id}/ready", s.prepare)
+	mux.HandleFunc("POST /api/tables/{id}/start", s.prepare)
 	mux.HandleFunc("POST /api/tables/{id}/actions", s.act)
-	mux.HandleFunc("POST /api/redemptions", s.redeem)
+	mux.HandleFunc("POST /api/tables/{id}/reveal", s.reveal)
+	mux.HandleFunc("POST /api/tables/{id}/dismiss", s.dismiss)
 	mux.HandleFunc("GET /events", s.events)
-	assets, _ := fs.Sub(webFiles, "web")
-	mux.Handle("/", http.FileServer(http.FS(assets)))
+	mux.Handle("/", http.FileServer(http.FS(s.assets())))
+	if s.webDir != "" && logger != nil {
+		logger.Info("front end served from disk", "dir", s.webDir)
+	}
+	go s.settlementLoop()
 	return s.middleware(mux)
+}
+
+// assets picks where the front end comes from: the directory named by
+// POKER_WEB_DIR while designing pages, otherwise the copy embedded in the
+// binary so a single executable stays self-contained.
+func (s *Server) assets() fs.FS {
+	if s.webDir != "" {
+		return os.DirFS(s.webDir)
+	}
+	return web.FS()
 }
 
 func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
@@ -105,30 +121,17 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		tables = append(tables, view)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pool":    map[string]any{"total": state.PoolTotal, "reserve": state.Reserve, "issued": state.Issued},
+		"pool":    map[string]any{"total": state.PoolTotal, "reserve": state.Reserve},
 		"members": app.SortedMembers(state), "tables": tables,
-		"ledger": state.Ledger, "redemptions": state.Redemptions,
+		"ledger": state.Ledger,
 	})
 }
 
 func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
-	state := s.store.Snapshot()
-	type publicMember struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	members := make([]publicMember, 0, len(state.Members))
-	for _, member := range app.SortedMembers(state) {
-		members = append(members, publicMember{ID: member.ID, Name: member.Name})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": s.authMode, "members": members})
+	writeJSON(w, http.StatusOK, map[string]any{"mode": "passcode"})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if s.authMode != "passcode" {
-		writeError(w, http.StatusBadRequest, errors.New("当前未启用口令登录"))
-		return
-	}
 	var input struct {
 		UserID   string `json:"user_id"`
 		Passcode string `json:"passcode"`
@@ -143,6 +146,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSession(w, r, input.UserID, time.Now().Add(12*time.Hour))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		UserID   string `json:"user_id"`
+		Passcode string `json:"passcode"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	userID, err := s.store.RegisterMember(input.UserID, input.Passcode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.setSession(w, r, userID, time.Now().Add(12*time.Hour))
+	s.broadcastAll()
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -168,18 +189,8 @@ func (s *Server) adminSetPasscode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	status, oneAPIStatus, code := "ok", "not_configured", http.StatusOK
-	if s.oneAPI.Configured() {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := s.oneAPI.Health(ctx); err != nil {
-			status, oneAPIStatus, code = "degraded", err.Error(), http.StatusServiceUnavailable
-		} else {
-			oneAPIStatus = "ok"
-		}
-	}
-	writeJSON(w, code, map[string]any{"status": status, "one_api": oneAPIStatus})
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *Server) adminAddMember(w http.ResponseWriter, r *http.Request) {
@@ -187,18 +198,43 @@ func (s *Server) adminAddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	member, err := s.store.AddMember(input.Name)
+	member, err := s.store.AddMember(input.ID, input.Name)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	s.broadcastAll()
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "member": member})
+}
+
+func (s *Server) adminRemoveMember(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if err := s.store.RemoveMember(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.broadcastAll()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) adminRemoveTable(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if err := s.store.RemoveTable(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.broadcastAll()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) adminCreateTable(w http.ResponseWriter, r *http.Request) {
@@ -245,28 +281,26 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		view, _ := s.store.TableView(id, userID)
 		tables = append(tables, view)
 	}
-	pending := int64(0)
-	redemptions := make([]*app.Redemption, 0, len(state.Redemptions))
-	for _, order := range state.Redemptions {
-		if order.Status == "pending" || order.Status == "needs_review" {
-			pending += order.Amount
-		}
-		if order.UserID == userID {
-			redemptions = append(redemptions, order)
-		}
-	}
 	member, _ := s.store.Member(userID)
-	type teamMember struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+	var inPlay int64
+	for _, table := range state.Tables {
+		for _, seat := range table.Seats {
+			if seat != nil && seat.UserID == userID {
+				inPlay += seat.Stack + seat.TotalBet
+			}
+		}
 	}
-	members := make([]teamMember, 0, len(state.Members))
-	for _, item := range app.SortedMembers(state) {
-		members = append(members, teamMember{ID: item.ID, Name: item.Name})
+	type memberProfile struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Chips  int64  `json:"chips"`
+		InPlay int64  `json:"in_play"`
 	}
+	// Members only ever see their own profile. Team pool totals and the team
+	// roster are administrator-only data and are served by /api/admin/state.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pool": map[string]any{"total": state.PoolTotal, "reserve": state.Reserve, "issued": state.Issued, "pending": pending},
-		"me":   member, "members": members, "tables": tables, "redemptions": redemptions,
+		"me":     memberProfile{ID: member.ID, Name: member.Name, Chips: member.Available, InPlay: inPlay},
+		"tables": tables,
 	})
 }
 
@@ -289,65 +323,15 @@ func (s *Server) adminAllocate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) adminBindOneAPI(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	var input struct {
-		UserID       string `json:"user_id"`
-		OneAPIUserID int    `json:"one_api_user_id"`
-	}
-	if !decode(w, r, &input) {
-		return
-	}
-	if s.oneAPI.Configured() {
-		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-		defer cancel()
-		if _, err := s.oneAPI.LookupUser(ctx, input.OneAPIUserID); err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("无法验证 One API 用户: %w", err))
-			return
-		}
-	}
-	if err := s.store.BindOneAPI(input.UserID, input.OneAPIUserID); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	s.broadcastAll()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) adminResolveRedemption(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	var input struct {
-		Resolution string `json:"resolution"`
-	}
-	if !decode(w, r, &input) {
-		return
-	}
-	if err := s.store.ResolveRedemption(r.PathValue("id"), input.Resolution); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	s.broadcastAll()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
+// join seats the calling member at a room. Neither the seat nor the buy-in is
+// part of the request: the room decides both.
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	userID := s.identity(r)
 	if userID == "" {
 		writeError(w, http.StatusUnauthorized, errors.New("请选择团队成员"))
 		return
 	}
-	var input struct {
-		Position int   `json:"position"`
-		BuyIn    int64 `json:"buy_in"`
-	}
-	if !decode(w, r, &input) {
-		return
-	}
-	if err := s.store.Join(r.PathValue("id"), userID, input.Position, input.BuyIn); err != nil {
+	if err := s.store.Join(r.PathValue("id"), userID); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -364,17 +348,78 @@ func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) start(w http.ResponseWriter, r *http.Request) {
-	if s.identity(r) == "" {
+func (s *Server) prepare(w http.ResponseWriter, r *http.Request) {
+	userID := s.identity(r)
+	if userID == "" {
 		writeError(w, http.StatusUnauthorized, errors.New("请选择团队成员"))
 		return
 	}
-	if err := s.store.Start(r.PathValue("id")); err != nil {
+	if err := s.store.Prepare(r.PathValue("id"), userID, time.Now()); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	s.broadcastAll()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// reveal lets the winner of the settled hand decide whether the table may see
+// the winning cards.
+func (s *Server) reveal(w http.ResponseWriter, r *http.Request) {
+	userID := s.identity(r)
+	if userID == "" {
+		writeError(w, http.StatusUnauthorized, errors.New("请选择团队成员"))
+		return
+	}
+	var input struct {
+		Show bool `json:"show"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if err := s.store.Reveal(r.PathValue("id"), userID, input.Show); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.broadcastAll()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// dismiss records that a member closed the settlement overlay, so the
+// member can return to the table.
+func (s *Server) dismiss(w http.ResponseWriter, r *http.Request) {
+	userID := s.identity(r)
+	if userID == "" {
+		writeError(w, http.StatusUnauthorized, errors.New("请选择团队成员"))
+		return
+	}
+	if err := s.store.Dismiss(r.PathValue("id"), userID); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.broadcastAll()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// settlementLoop deals the next hand once a room's settlement is done and
+// folds the hand of anyone who lets the turn clock run out, so neither an open
+// overlay nor an idle player can stall a table.
+func (s *Server) settlementLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		started, err := s.store.AutoStartTables(now)
+		if err != nil {
+			s.log.Error("deal next hand", "error", err)
+		}
+		folded, foldErr := s.store.AutoFoldExpired(now)
+		if foldErr != nil {
+			s.log.Error("fold expired turn", "error", foldErr)
+		}
+		if len(started) > 0 || len(folded) > 0 {
+			s.broadcastAll()
+		}
+	}
 }
 
 func (s *Server) act(w http.ResponseWriter, r *http.Request) {
@@ -391,28 +436,6 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broadcastAll()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) redeem(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Amount int64 `json:"amount"`
-	}
-	if !decode(w, r, &input) {
-		return
-	}
-	order, err := s.store.BeginRedemption(s.identity(r), input.Amount)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	result := s.oneAPI.Issue(r.Context(), order.OneAPIUserID, order.Amount, order.ID)
-	if err := s.store.CompleteRedemption(order.ID, result.Status, result.Message); err != nil {
-		s.log.Error("complete redemption", "order", order.ID, "error", err)
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.broadcastAll()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "order_id": order.ID, "status": result.Status, "message": result.Message})
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
@@ -479,27 +502,21 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) identity(r *http.Request) string {
-	if s.authMode != "passcode" {
-		if value := r.Header.Get("X-User-ID"); value != "" {
-			return value
-		}
-		return r.URL.Query().Get("user")
-	}
 	cookie, err := r.Cookie("ai_poker_session")
 	if err != nil {
 		return ""
 	}
 	parts := strings.Split(cookie.Value, ".")
-	if len(parts) != 3 {
+	if len(parts) != 4 {
 		return ""
 	}
-	payload := parts[0] + "." + parts[1]
+	payload := parts[0] + "." + parts[1] + "." + parts[2]
 	want := s.sign(payload)
-	got, err := base64.RawURLEncoding.DecodeString(parts[2])
+	got, err := base64.RawURLEncoding.DecodeString(parts[3])
 	if err != nil || !hmac.Equal(got, want) {
 		return ""
 	}
-	expires, err := strconv.ParseInt(parts[1], 10, 64)
+	expires, err := strconv.ParseInt(parts[2], 10, 64)
 	if err != nil || time.Now().Unix() >= expires {
 		return ""
 	}
@@ -510,6 +527,10 @@ func (s *Server) identity(r *http.Request) string {
 	if _, ok := s.store.Member(string(userID)); !ok {
 		return ""
 	}
+	marker := s.store.AuthMarker(string(userID))
+	if marker == "" || !hmac.Equal([]byte(parts[1]), []byte(marker)) {
+		return ""
+	}
 	return string(userID)
 }
 
@@ -517,10 +538,12 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request, userID strin
 	value := ""
 	maxAge := -1
 	if userID != "" {
-		encodedID := base64.RawURLEncoding.EncodeToString([]byte(userID))
-		payload := encodedID + "." + strconv.FormatInt(expires.Unix(), 10)
-		value = payload + "." + base64.RawURLEncoding.EncodeToString(s.sign(payload))
-		maxAge = int(time.Until(expires).Seconds())
+		if marker := s.store.AuthMarker(userID); marker != "" {
+			encodedID := base64.RawURLEncoding.EncodeToString([]byte(userID))
+			payload := encodedID + "." + marker + "." + strconv.FormatInt(expires.Unix(), 10)
+			value = payload + "." + base64.RawURLEncoding.EncodeToString(s.sign(payload))
+			maxAge = int(time.Until(expires).Seconds())
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: "ai_poker_session", Value: value, Path: "/", Expires: expires,
@@ -535,9 +558,6 @@ func (s *Server) sign(payload string) []byte {
 }
 
 func (s *Server) isAdmin(r *http.Request) bool {
-	if s.adminSecret != "" && r.Header.Get("X-Admin-Secret") == s.adminSecret {
-		return true
-	}
 	cookie, err := r.Cookie("ai_poker_admin")
 	if err != nil {
 		return false

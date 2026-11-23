@@ -28,12 +28,35 @@ type Seat struct {
 	Folded   bool   `json:"folded"`
 	AllIn    bool   `json:"all_in"`
 	Acted    bool   `json:"-"`
+	Ready    bool   `json:"ready,omitempty"`
 }
 
 type PotResult struct {
 	Amount    int64    `json:"amount"`
 	WinnerIDs []string `json:"winner_ids"`
 	HandName  string   `json:"hand_name"`
+	// Uncalled marks money that nobody could match and that went straight back
+	// to the player who put it in. It is not a won pot: the settlement shows it
+	// as a refund, and no winning hand is claimed for it.
+	Uncalled bool `json:"uncalled,omitempty"`
+}
+
+// Reveal decisions for the winning hand at the end of a settled pot.
+const (
+	RevealPending = "pending"
+	RevealShow    = "show"
+	RevealMuck    = "muck"
+)
+
+// Reveal is the winning hand kept for the settlement overlay. The winner alone
+// decides whether it may be shown to the table, so Hole is only serialised to
+// the winner and to everyone once Decision is RevealShow.
+type Reveal struct {
+	UserID   string `json:"user_id"`
+	Name     string `json:"name,omitempty"`
+	Hole     []Card `json:"hole,omitempty"`
+	HandName string `json:"hand_name,omitempty"`
+	Decision string `json:"decision"`
 }
 
 type HandResult struct {
@@ -41,24 +64,66 @@ type HandResult struct {
 	Pots    []PotResult `json:"pots"`
 	Summary string      `json:"summary"`
 	At      time.Time   `json:"at"`
+	// BustedIDs lists the players whose stack reached zero during this hand.
+	// Their seats are released as soon as the hand settles, so a broke member
+	// never holds a seat that cannot post a blind.
+	BustedIDs []string `json:"busted_ids,omitempty"`
+	// Reveals holds the winning hands; each winner decides whether to show.
+	Reveals []Reveal `json:"reveals,omitempty"`
 }
 
 type Table struct {
-	ID           string      `json:"id"`
-	Name         string      `json:"name"`
-	SmallBlind   int64       `json:"small_blind"`
-	BigBlind     int64       `json:"big_blind"`
-	Seats        []*Seat     `json:"seats"`
-	Dealer       int         `json:"dealer"`
-	Turn         int         `json:"turn"`
-	Stage        Stage       `json:"stage"`
-	Board        []Card      `json:"board"`
-	CurrentBet   int64       `json:"current_bet"`
-	MinimumRaise int64       `json:"minimum_raise"`
-	HandID       string      `json:"hand_id,omitempty"`
-	LastResult   *HandResult `json:"last_result,omitempty"`
-	Deck         []Card      `json:"deck,omitempty"`
-	NextCard     int         `json:"next_card,omitempty"`
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	SmallBlind    int64       `json:"small_blind"`
+	BigBlind      int64       `json:"big_blind"`
+	Seats         []*Seat     `json:"seats"`
+	Dealer        int         `json:"dealer"`
+	Turn          int         `json:"turn"`
+	Stage         Stage       `json:"stage"`
+	Board         []Card      `json:"board"`
+	CurrentBet    int64       `json:"current_bet"`
+	MinimumRaise  int64       `json:"minimum_raise"`
+	HandID        string      `json:"hand_id,omitempty"`
+	LastResult    *HandResult `json:"last_result,omitempty"`
+	Deck          []Card      `json:"deck,omitempty"`
+	NextCard      int         `json:"next_card,omitempty"`
+	ReadyDeadline time.Time   `json:"ready_deadline,omitempty"`
+	// TurnDeadline is when the player on turn loses the hand for not acting.
+	// It is armed every time the turn moves and cleared while no seat is on
+	// turn, so a single idler can never stall the whole table.
+	TurnDeadline time.Time       `json:"turn_deadline,omitempty"`
+	Dismissals   map[string]bool `json:"dismissals,omitempty"`
+}
+
+const ReadyWindow = 30 * time.Second
+
+// TurnTimeout is how long a player may sit on their action before the room
+// folds the hand for them.
+const TurnTimeout = 60 * time.Second
+
+// Syncing the clock from the table itself keeps every caller honest: whoever
+// moves the turn gets a fresh deadline without having to remember to set it.
+func (t *Table) syncTurnClock(now time.Time) {
+	if t.Stage == StageWaiting || t.Turn < 0 || t.Turn >= len(t.Seats) || t.Seats[t.Turn] == nil {
+		t.TurnDeadline = time.Time{}
+		return
+	}
+	t.TurnDeadline = now.Add(TurnTimeout)
+}
+
+// ExpiredTurn reports whether the player on turn has run out of time.
+func (t *Table) ExpiredTurn(now time.Time) (string, bool) {
+	if t.Stage == StageWaiting || t.TurnDeadline.IsZero() || t.Turn < 0 {
+		return "", false
+	}
+	if now.Before(t.TurnDeadline) {
+		return "", false
+	}
+	if t.Turn >= len(t.Seats) || t.Seats[t.Turn] == nil {
+		return "", false
+	}
+	return t.Seats[t.Turn].UserID, true
 }
 
 func NewTable(name string, smallBlind, bigBlind int64) (*Table, error) {
@@ -81,23 +146,29 @@ func (t *Table) Pot() int64 {
 	return total
 }
 
-func (t *Table) Join(userID, name string, position int, buyIn int64) error {
+// Join seats the member in the lowest free seat and puts the stack they bring
+// from their wallet in front of them. Seat selection is deliberately not a
+// member decision: rooms are joined as a whole, not seat by seat.
+func (t *Table) Join(userID, name string, stack int64) (int, error) {
 	if t.Stage != StageWaiting {
-		return errors.New("只能在两手牌之间入座")
-	}
-	if position < 0 || position >= len(t.Seats) || t.Seats[position] != nil {
-		return errors.New("座位不可用")
-	}
-	if buyIn < t.BigBlind*20 {
-		return fmt.Errorf("买入至少需要 %d", t.BigBlind*20)
+		return -1, errors.New("只能在两手牌之间入座")
 	}
 	for _, seat := range t.Seats {
 		if seat != nil && seat.UserID == userID {
-			return errors.New("用户已经在本桌")
+			return -1, errors.New("用户已经在本桌")
 		}
 	}
-	t.Seats[position] = &Seat{UserID: userID, Name: name, Position: position, Stack: buyIn}
-	return nil
+	if stack <= 0 {
+		return -1, errors.New("没有可带上牌桌的筹码")
+	}
+	for position, seat := range t.Seats {
+		if seat != nil {
+			continue
+		}
+		t.Seats[position] = &Seat{UserID: userID, Name: name, Position: position, Stack: stack}
+		return position, nil
+	}
+	return -1, errors.New("牌桌已满")
 }
 
 func (t *Table) Leave(userID string) (int64, error) {
@@ -108,6 +179,9 @@ func (t *Table) Leave(userID string) (int64, error) {
 		if seat != nil && seat.UserID == userID {
 			stack := seat.Stack
 			t.Seats[i] = nil
+			if t.readyCount() < 3 {
+				t.ReadyDeadline = time.Time{}
+			}
 			return stack, nil
 		}
 	}
@@ -129,6 +203,8 @@ func (t *Table) Start() error {
 	t.Board = nil
 	t.HandID = randomID("hand")
 	t.LastResult = nil
+	t.ReadyDeadline = time.Time{}
+	t.Dismissals = nil
 	t.Stage = StagePreflop
 	t.Dealer = t.nextPlayable(t.Dealer)
 	for _, seat := range t.Seats {
@@ -140,6 +216,7 @@ func (t *Table) Start() error {
 		seat.Folded = seat.Stack <= 0
 		seat.AllIn = false
 		seat.Acted = false
+		seat.Ready = false
 	}
 	for round := 0; round < 2; round++ {
 		for pos := t.nextPlayable(t.Dealer); pos != t.Dealer; pos = t.nextPlayable(pos) {
@@ -162,6 +239,7 @@ func (t *Table) Start() error {
 	if t.Turn == -1 {
 		t.advanceUntilActionOrFinish()
 	}
+	t.syncTurnClock(time.Now())
 	return nil
 }
 
@@ -189,6 +267,13 @@ func (t *Table) Act(userID, action string, amount int64) error {
 		t.commit(seat, min(toCall, seat.Stack))
 		seat.Acted = true
 	case "bet", "raise":
+		ceiling := t.betCeiling(seat)
+		if ceiling <= t.CurrentBet {
+			return errors.New("对手已经全下，只能跟注或弃牌")
+		}
+		if amount > ceiling {
+			return fmt.Errorf("最多下注到 %d：再多的筹码没有人能跟", ceiling)
+		}
 		if amount <= t.CurrentBet || amount <= seat.Bet {
 			return errors.New("加注目标必须高于当前下注")
 		}
@@ -215,9 +300,16 @@ func (t *Table) Act(userID, action string, amount int64) error {
 		if seat.Stack == 0 {
 			return errors.New("已经全下")
 		}
-		newBet := seat.Bet + seat.Stack
+		// A shove is capped at the deepest opponent: everything above that
+		// would be handed back at settlement anyway, so it never leaves the
+		// stack in the first place.
+		newBet := min(seat.Bet+seat.Stack, t.betCeiling(seat))
+		add := newBet - seat.Bet
+		if add <= 0 {
+			return errors.New("对手已经全下，只能跟注或弃牌")
+		}
 		raiseBy := newBet - t.CurrentBet
-		t.commit(seat, seat.Stack)
+		t.commit(seat, add)
 		if newBet > t.CurrentBet {
 			if raiseBy >= t.MinimumRaise {
 				t.MinimumRaise = raiseBy
@@ -236,17 +328,33 @@ func (t *Table) Act(userID, action string, amount int64) error {
 
 	if t.contenderCount() == 1 {
 		t.awardUncontested()
+		t.syncTurnClock(time.Now())
 		return nil
 	}
 	if t.roundComplete() {
 		t.advanceUntilActionOrFinish()
+		t.syncTurnClock(time.Now())
 		return nil
 	}
 	t.Turn = t.nextActor(t.Turn)
 	if t.Turn == -1 {
 		t.advanceUntilActionOrFinish()
 	}
+	t.syncTurnClock(time.Now())
 	return nil
+}
+
+// FoldExpired folds the hand of the player who let the turn clock run out and
+// reports whose seat was folded, so the caller can log it.
+func (t *Table) FoldExpired(now time.Time) (string, bool) {
+	userID, expired := t.ExpiredTurn(now)
+	if !expired {
+		return "", false
+	}
+	if err := t.Act(userID, "fold", 0); err != nil {
+		return "", false
+	}
+	return userID, true
 }
 
 func (t *Table) advanceUntilActionOrFinish() {
@@ -314,7 +422,24 @@ func (t *Table) showdown() {
 		}
 		pot := (level - previous) * int64(contributors)
 		previous = level
-		if pot == 0 || len(contenders) == 0 {
+		if pot == 0 {
+			continue
+		}
+		// Only one player reached this level, so nobody could match that slice
+		// of the betting. It is not a pot to win: it goes back to whoever put
+		// it in, whether or not they are still in the hand. Treating it as a
+		// normal pot made a short all-in look like it had been topped up.
+		if contributors == 1 {
+			if sole := t.seatAtLevel(level); sole != nil {
+				sole.Stack += pot
+				result.Pots = append(result.Pots, PotResult{
+					Amount: pot, WinnerIDs: []string{sole.UserID},
+					HandName: "退回未跟注", Uncalled: true,
+				})
+			}
+			continue
+		}
+		if len(contenders) == 0 {
 			continue
 		}
 		best := uint64(0)
@@ -343,6 +468,18 @@ func (t *Table) showdown() {
 	t.finish(result)
 }
 
+// seatAtLevel finds the player who put in at least this much. It is only used
+// for a betting level that had a single contributor, so the first match is the
+// only match.
+func (t *Table) seatAtLevel(level int64) *Seat {
+	for _, seat := range t.Seats {
+		if seat != nil && seat.TotalBet >= level {
+			return seat
+		}
+	}
+	return nil
+}
+
 func (t *Table) awardUncontested() {
 	var winner *Seat
 	for _, seat := range t.Seats {
@@ -363,15 +500,158 @@ func (t *Table) awardUncontested() {
 }
 
 func (t *Table) finish(result *HandResult) {
+	result.Reveals = t.winnerReveals(result)
 	t.LastResult = result
 	t.Stage, t.Turn = StageWaiting, -1
+	t.TurnDeadline = time.Time{}
 	t.CurrentBet, t.MinimumRaise = 0, 0
-	for _, seat := range t.Seats {
-		if seat != nil {
-			seat.Bet, seat.TotalBet = 0, 0
-			seat.AllIn, seat.Acted = false, false
+	t.Dismissals = map[string]bool{}
+	// A settled table shows no cards at all: the board and both holes are gone
+	// before the next hand, and any winning hand only appears in the overlay
+	// that its owner chooses to show.
+	t.Board = nil
+	for i, seat := range t.Seats {
+		if seat == nil {
+			continue
+		}
+		seat.Bet, seat.TotalBet = 0, 0
+		seat.AllIn, seat.Acted = false, false
+		seat.Hole = nil
+		// A member with no chips left cannot be dealt into the next hand, and
+		// leaving the seat occupied would strand a seat the room can never use.
+		// Release it now; the seat is theirs again only after they buy in anew.
+		if seat.Stack <= 0 {
+			result.BustedIDs = append(result.BustedIDs, seat.UserID)
+			t.Seats[i] = nil
 		}
 	}
+	if t.Dealer >= 0 && t.Dealer < len(t.Seats) && t.Seats[t.Dealer] == nil {
+		t.Dealer = t.previousPlayable(t.Dealer)
+	}
+}
+
+// winnerReveals snapshots every winning hand while the seats still hold cards.
+func (t *Table) winnerReveals(result *HandResult) []Reveal {
+	seen := make(map[string]bool, len(result.Pots))
+	reveals := make([]Reveal, 0, len(result.Pots))
+	for _, pot := range result.Pots {
+		// An uncalled slice is a refund, not a won pot, so it never asks its
+		// owner to show a hand.
+		if pot.Uncalled {
+			continue
+		}
+		for _, userID := range pot.WinnerIDs {
+			if seen[userID] {
+				continue
+			}
+			seat := t.seatOf(userID)
+			if seat == nil {
+				continue
+			}
+			seen[userID] = true
+			reveals = append(reveals, Reveal{
+				UserID: userID, Name: seat.Name, Hole: append([]Card(nil), seat.Hole...),
+				HandName: pot.HandName, Decision: RevealPending,
+			})
+		}
+	}
+	return reveals
+}
+
+// Reveal records the winner's choice. Only the owner of a winning hand may act,
+// and each hand accepts a single decision.
+func (t *Table) Reveal(userID string, show bool) error {
+	if t.Stage != StageWaiting || t.LastResult == nil {
+		return errors.New("当前没有等待亮牌的牌局")
+	}
+	for i := range t.LastResult.Reveals {
+		reveal := &t.LastResult.Reveals[i]
+		if reveal.UserID != userID {
+			continue
+		}
+		if reveal.Decision != RevealPending {
+			return errors.New("已经选择过了")
+		}
+		if show {
+			reveal.Decision = RevealShow
+		} else {
+			reveal.Decision = RevealMuck
+		}
+		return nil
+	}
+	return errors.New("只有本手赢家可以决定是否亮牌")
+}
+
+// Dismiss marks that a member closed the settlement overlay for the last hand.
+func (t *Table) Dismiss(userID string) error {
+	if t.Stage != StageWaiting || t.LastResult == nil {
+		return errors.New("当前没有待关闭的结算")
+	}
+	if t.seatOf(userID) == nil {
+		return errors.New("你不在本桌")
+	}
+	if t.Dismissals == nil {
+		t.Dismissals = map[string]bool{}
+	}
+	t.Dismissals[userID] = true
+	return nil
+}
+
+// Prepare marks a seated player ready for the next hand.
+func (t *Table) Prepare(userID string, now time.Time) error {
+	if t.Stage != StageWaiting {
+		return errors.New("牌局已经开始")
+	}
+	seat := t.seatOf(userID)
+	if seat == nil || seat.Stack <= 0 {
+		return errors.New("你不在本桌")
+	}
+	seat.Ready = true
+	ready := t.readyCount()
+	if ready >= 3 && ready < t.playableCount() && t.ReadyDeadline.IsZero() {
+		t.ReadyDeadline = now.Add(ReadyWindow)
+	}
+	return nil
+}
+
+func (t *Table) ReadyToStart(now time.Time) bool {
+	if t.Stage != StageWaiting || t.playableCount() < 2 {
+		return false
+	}
+	ready := t.readyCount()
+	return ready == t.playableCount() ||
+		(ready >= 3 && !t.ReadyDeadline.IsZero() && !now.Before(t.ReadyDeadline))
+}
+
+func (t *Table) readyCount() int {
+	ready := 0
+	for _, seat := range t.Seats {
+		if seat != nil && seat.Stack > 0 && seat.Ready {
+			ready++
+		}
+	}
+	return ready
+}
+
+func (t *Table) seatOf(userID string) *Seat {
+	for _, seat := range t.Seats {
+		if seat != nil && seat.UserID == userID {
+			return seat
+		}
+	}
+	return nil
+}
+
+// previousPlayable walks backwards from a seat index that may now be empty, so
+// the dealer button stays attached to a real player after a bust.
+func (t *Table) previousPlayable(from int) int {
+	for step := 1; step <= len(t.Seats); step++ {
+		pos := (from - step + len(t.Seats)) % len(t.Seats)
+		if t.Seats[pos] != nil && t.Seats[pos].Stack > 0 {
+			return pos
+		}
+	}
+	return -1
 }
 
 func (t *Table) draw() Card {
@@ -392,6 +672,24 @@ func (t *Table) commit(seat *Seat, amount int64) {
 	seat.Bet += amount
 	seat.TotalBet += amount
 	seat.AllIn = seat.Stack == 0
+}
+
+// betCeiling is the largest total this seat may hold in front of it this
+// round: whatever the deepest player still contesting the pot can match. With
+// two players and one already all-in, that ceiling is exactly the all-in
+// amount, so the survivor can only call or fold. With more seats the ceiling
+// stays live as long as somebody deeper is still betting.
+func (t *Table) betCeiling(seat *Seat) int64 {
+	ceiling := seat.Bet
+	for _, other := range t.Seats {
+		if other == nil || other == seat || other.Folded {
+			continue
+		}
+		if total := other.Bet + other.Stack; total > ceiling {
+			ceiling = total
+		}
+	}
+	return ceiling
 }
 
 func (t *Table) playableCount() int {

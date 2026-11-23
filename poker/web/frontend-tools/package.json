@@ -1,0 +1,11 @@
+{
+  "dependencies": {
+    "@awesome.me/webawesome": "3.15.0",
+    "esbuild": "0.28.2",
+    "motion": "14.14.0"
+  },
+  "private": true,
+  "scripts": {
+    "build": "esbuild entry.js --bundle --minify --format=esm --legal-comments=linked --outfile=../vendor/player-ui.js"
+  }
+}

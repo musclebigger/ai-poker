@@ -1,2 +1,10 @@
-one-api/
 poker/ai-poker.exe
+.workbuddy/*
+.cache/
+.runtime-data/
+data/
+.env
+ai-poker.exe
+.workbuddy/*
+# deploy script carries demo credentials
+poker/start.sh
